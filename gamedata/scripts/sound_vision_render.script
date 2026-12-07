@@ -164,7 +164,19 @@ function SoundVisionHUD:__init()
         self.hidden = false
         self.can_resize = true
         local xml = CScriptXmlInit()
-        xml:ParseFile("ui_sound_vision.xml")
+        -- [DBG-SVMOB] временная диагностика: парсинг XML отдельно, чтобы видеть
+        -- место падения инициализации HUD. Ошибка перебрасывается дальше -
+        -- поведение прежнее (create() пометит FAILED).
+        local L = _G.sound_vision_log
+        local ok_xml, err_xml = pcall(function() xml:ParseFile("ui_sound_vision.xml") end)
+        if L then
+                if ok_xml then
+                        L.force("DBG-SVMOB", "xml parse ok")
+                else
+                        L.force("DBG-SVMOB", "xml parse ERR: %s", tostring(err_xml))
+                end
+        end
+        if not ok_xml then error(tostring(err_xml)) end
         local pool_size = ev.capacity()
         -- два пула: жёсткие кольца (ring_*) и мягкие размытые (ring_s_*) для
         -- ореолов источников за стеной (v2.8). Статиков вдвое больше, но
@@ -179,6 +191,8 @@ function SoundVisionHUD:__init()
                 els:Show(false)
                 self.pool_s[i] = els
         end
+        -- [DBG-SVMOB] временная диагностика: пул построен, statics живы
+        if L then L.force("DBG-SVMOB", "pool built: %d hard + %d soft statics", #self.pool, #self.pool_s) end
         -- страховка: доступность SetWndSize на данном экзешнике
         local ok = pcall(function()
                 self.pool[1]:SetWndSize(tmp_v2:set(16, 16))
@@ -224,7 +238,17 @@ function SoundVisionHUD:update_rings()
         local idx_s = 0      -- слоты мягкого пула (ореолы за стеной)
         local cnt = math.min(#list, ev.max_events())
         local L = _G.sound_vision_log
-        local dbg = (L and L.on()) and L.dbg or nil
+        -- [DBG-SVMOB] временная диагностика: первый тик отрисовки
+        if not self._svmob_upd then
+                self._svmob_upd = true
+                if L then
+                        L.force("DBG-SVMOB", "first update_rings: enabled=%s events=%s pool=%d hidden=%s",
+                                tostring(cfg.enabled), tostring(ev.list and #ev.list or "?"),
+                                #self.pool, tostring(self.hidden))
+                end
+        end
+        -- [DBG-SVMOB] временная диагностика: RENDER/FAILED строки без гейта MCM
+        local dbg = L and L.force or nil
         -- кадр-дельта для сглаживания перехода "экран <-> край"
         local dt = now - (self.prev_ms or now)
         self.prev_ms = now
@@ -272,6 +296,15 @@ function SoundVisionHUD:update_rings()
                         -- свежее состояние доедет следующим бюджетным кадром.
                         local sx, sy, edge = proj.to_screen(e.x, e.y, e.z, e)
                         if sx then
+                                -- [DBG-SVMOB] временная диагностика: первое выведенное кольцо
+                                if not self._svmob_shown then
+                                        self._svmob_shown = true
+                                        if L then
+                                                L.force("DBG-SVMOB", "FIRST RING SHOWN id=%s kind=%s x=%s y=%s edge=%s",
+                                                        tostring(e.id), tostring(e.kind),
+                                                        tostring(sx), tostring(sy), tostring(edge))
+                                        end
+                                end
                                 -- Журнал: индикатор ПОЛУЧИЛОСЬ вывести (первая проекция).
                                 if dbg and not e.shown then
                                         e.shown = true
@@ -422,7 +455,18 @@ local function create()
         local ok, res = pcall(SoundVisionHUD)
         if ok and res then
                 hud = res
-                get_hud():AddDialogToRender(hud)
+                -- [DBG-SVMOB] временная диагностика: привязка окна к рендеру
+                -- отдельным pcall; при ошибке перебрасываем - поведение прежнее
+                local L = _G.sound_vision_log
+                local ok_add, err_add = pcall(function() get_hud():AddDialogToRender(hud) end)
+                if L then
+                        if ok_add then
+                                L.force("DBG-SVMOB", "AddDialogToRender ok")
+                        else
+                                L.force("DBG-SVMOB", "AddDialogToRender ERR: %s", tostring(err_add))
+                        end
+                end
+                if not ok_add then error(tostring(err_add)) end
                 printf("[sound_vision] HUD init ok")
         else
                 hud_init_failed = true
