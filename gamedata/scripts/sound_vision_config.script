@@ -28,10 +28,11 @@ local mc = {
                               -- хоткей «-» (см. toggle_enabled)
         show_own    = false,  -- показывать собственные звуки игрока
         by_loudness = true,   -- слышимость по громкости (как в игре), иначе по дистанции
-        loud_th     = 0.010, -- порог слышимости (v2.8.2, MCM «Слышимость»):
+        loud_th     = 0.004, -- порог слышимости (v2.9.5, MCM «Слышимость»):
                              -- громкость у игрока, ниже которой кольцо не
-                             -- рисуется; 0 = показывать всё. На weapon-метки
-                             -- (выстрелы/перезарядка/попадание) не действует
+                             -- рисуется; диапазон 1-10 промилле, по умолчанию 4.
+                             -- На weapon-метки (выстрелы/перезарядка/попадание)
+                             -- не действует
         anchor_th   = 0.005, -- ВНУТРЕННИЙ: порог «стрелок слышен» при выборе
                              -- якоря слуха (стрелок vs точка попадания)
         max_dist    = 45,     -- радиус опроса мира / лимит в режиме "по дистанции", м
@@ -67,6 +68,12 @@ local mc = {
         occ_boost   = 1.30,   -- за стеной: раздувание размытого ореола (доля)
         occ_vign    = false,  -- гасить источник за стеной виньеткой центра
                               -- (по умолчанию НЕТ - глухой должен видеть)
+        near_alpha  = 0.30,  -- прозрачность вблизи (v2.9.5): яркость кольца в
+                             -- упор (доля) - источник совсем рядом не закрывает
+                             -- обзор; 0 = кольца у ног исчезают совсем
+        near_dist   = 10,    -- сила прозрачности вблизи (v2.9.5): дистанция
+                             -- полного действия, м; дальше плавно тает до
+                             -- удвоенной (см. sound_vision_render)
         dbg_types   = false,  -- журнал новых типов звуков в лог игры
         debug_logs  = false,  -- отладочный журнал конвейера (MCM: Отладка)
 }
@@ -81,11 +88,13 @@ local function refresh_config()
         mc.enabled = sound_vision_mcm.get_config("enabled") ~= false
         mc.show_own    = sound_vision_mcm.get_config("show_own") == true
         mc.by_loudness = sound_vision_mcm.get_config("by_loudness") ~= false
-        -- Порог слышимости (v2.8.2): в MCM - в тысячных долях (промилле),
-        -- 0 = показывать всё, по умолчанию 10. Внутренний порог якоря
-        -- слуха (anchor_th) от настройки игрока не зависит.
-        mc.loud_th     = math.max(0, math.min(100,
-                tonumber(sound_vision_mcm.get_config("loud_th")) or 10)) / 1000
+        -- Порог слышимости (v2.8.2): в MCM - в тысячных долях (промилле).
+        -- v2.9.5: диапазон 1-10 с шагом 1, по умолчанию 4; сохранённые
+        -- значения прошлых версий (0 или >10) клампятся в рабочий диапазон
+        -- - 1 промилле практически равно «показывать всё». Внутренний порог
+        -- якоря слуха (anchor_th) от настройки игрока не зависит.
+        mc.loud_th     = math.max(1, math.min(10,
+                tonumber(sound_vision_mcm.get_config("loud_th")) or 4)) / 1000
         mc.anchor_th   = 0.005
         mc.max_dist    = tonumber(sound_vision_mcm.get_config("max_dist")) or 45
         mc.lifetime    = tonumber(sound_vision_mcm.get_config("lifetime")) or 1.5
@@ -134,19 +143,26 @@ local function refresh_config()
         -- НЕТ: слабослышащему источник за стеной нужнее всего, виньетка ему не
         -- помеха. Включение возвращает поведение v2.8.
         mc.occ_vign    = sound_vision_mcm.get_config("occ_vign") == true
+        -- Прозрачность вблизи (v2.9.5): в MCM проценты (формат - как у
+        -- яркости за стеной) и метры; внутри - доля и метры.
+        mc.near_alpha  = math.max(0, math.min(1,
+                (tonumber(sound_vision_mcm.get_config("near_alpha")) or 30) / 100))
+        mc.near_dist   = math.max(1, math.min(20,
+                tonumber(sound_vision_mcm.get_config("near_dist")) or 10))
         mc.dbg_types   = sound_vision_mcm.get_config("dbg_types") == true
         mc.debug_logs  = sound_vision_mcm.get_config("debug_logs") == true
         -- Журнал (MCM: Отладка): настройки перечитаны. Строка полезна как
         -- маркер "настройки применились" в потоке отладочных строк.
         local L = _G.sound_vision_log
         if L and L.on() then
-                L.dbg("CONFIG", "refresh: enabled=%s by_loudness=%s loud_th=%.3f anchor=%.3f max_dist=%dm npc_shots=%s expl_boost=%s show_own=%s vignette=%s min=%.2f core=%.2f full=%.2f occlusion=%s visible=%.2f wall=%.2f soft=%s boost=%.2f wall_vignette=%s debug=%s",
+                L.dbg("CONFIG", "refresh: enabled=%s by_loudness=%s loud_th=%.3f anchor=%.3f max_dist=%dm npc_shots=%s expl_boost=%s show_own=%s vignette=%s min=%.2f core=%.2f full=%.2f occlusion=%s visible=%.2f wall=%.2f soft=%s boost=%.2f wall_vignette=%s near=%.2f@%dm debug=%s",
                         tostring(mc.enabled), tostring(mc.by_loudness), mc.loud_th,
                         mc.anchor_th, mc.max_dist, tostring(mc.npc_shots), tostring(mc.expl_boost),
                         tostring(mc.show_own),
                         tostring(mc.vign_on), mc.vign_min, mc.vign_core, mc.vign_full,
                         tostring(mc.occ_on), mc.occ_visible, mc.occ_wall, tostring(mc.occ_soft),
-                        mc.occ_boost, tostring(mc.occ_vign), tostring(mc.debug_logs))
+                        mc.occ_boost, tostring(mc.occ_vign), mc.near_alpha, mc.near_dist,
+                        tostring(mc.debug_logs))
         end
 end
 

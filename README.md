@@ -87,12 +87,18 @@ Everything is configured in the MCM, and every option has a description on hover
   state persists between sessions: the key and the "Enable mod" checkbox are one and the
   same switch, and after a game restart, a save load or a level change the halos stay
   exactly the way you left them;
-- **Hearing** - audibility mode and the optional hearing threshold;
+- **Hearing** - audibility mode and the optional hearing threshold (1-10, step 1,
+  default 4);
 - **Size and animation** - ring size, waves per sound, brightness, large explosion rings;
 - **Sound types** - six category toggles (weapon, voice, steps, mutants, anomalies, physics);
 - **Detection sources** - anomaly hum pause, moving objects, guaranteed shot channel;
-- **Center vignette** and **Walls and visibility** - how rings behave in the crosshair
-  zone and behind walls;
+- **Center vignette** - how rings behave in the crosshair zone;
+- **Near transparency** - how transparent rings become for sources very close to you
+  (default 30%) and the distance that effect reaches (1-20 m, default 10 m); a source
+  at arm's length does not cover the view, and the fade is smooth - no sharp color
+  boundary. Rings pinned to the screen edge (a sound behind your back) and rings of
+  sources behind walls are never dimmed;
+- **Walls and visibility** - how rings behave behind walls;
 - **Debug** - logs for troubleshooting.
 
 ## Good to know

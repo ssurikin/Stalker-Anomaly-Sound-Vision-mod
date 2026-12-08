@@ -30,8 +30,9 @@ local defaults = {
                                -- колбэком on_key_press (см. sound_vision.script)
         show_own    = false,   -- показывать собственные звуки игрока
         by_loudness = true,    -- слышимость по громкости (как в игре)
-        loud_th     = 10,      -- порог слышимости, промилле громкости; 0 = показывать
-                               -- всё; на метки выстрелов не действует (v2.8.2)
+        loud_th     = 4,       -- порог слышимости, промилле громкости
+                               -- (v2.9.5: диапазон 1-10, шаг 1; на метки
+                               -- выстрелов не действует)
         max_dist    = 45,      -- радиус опроса мира / лимит в режиме "по дистанции", м
         lifetime    = 1.5,     -- время жизни волны, сек
         throttle    = 0.5,     -- пауза между волнами одного источника, сек
@@ -67,6 +68,10 @@ local defaults = {
         occ_vign    = false,   -- гасить источник за стеной виньеткой центра
                                -- (по умолчанию НЕТ: виньетка не должна прятать
                                -- самое важное для глухого игрока)
+        near_alpha  = 30,      -- прозрачность вблизи (v2.9.5): яркость в упор, %
+                               -- (0.30) - источник совсем рядом не закрывает обзор
+        near_dist   = 10,      -- сила прозрачности вблизи (v2.9.5): дистанция
+                               -- полного действия, м; дальше плавно тает
         dbg_types   = false,   -- журнал новых типов звуков в лог игры
         debug_logs  = false,   -- отладочный журнал конвейера (HEAR/GATE/QUEUE/RENDER)
 }
@@ -107,6 +112,8 @@ local opt_group = {
         occ_soft    = "occlusion",
         occ_boost   = "occlusion",
         occ_vign    = "occlusion",
+        near_alpha  = "near",
+        near_dist   = "near",
         dbg_types   = "debug",
         debug_logs  = "debug",
 }
@@ -253,10 +260,14 @@ function on_mcm_load()
                         { id = "hearing", sh = true, text = "ui_mcm_sound_vision_section_hearing", gr = {
                                 { id = "title_hearing", type = "title", text = "ui_mcm_sound_vision_section_hearing" },
                                 { id = "by_loudness", type = "check", val = 1, def = defaults.by_loudness },
-                                -- v2.8.2: порог слышимости вернули по запросу игроков
-                                -- (0 = показывать всё; weapon-метки не фильтруются)
+                                -- v2.8.2: порог слышимости вернули по запросу
+                                -- игроков (weapon-метки не фильтруются);
+                                -- v2.9.5: диапазон 1-10 с шагом 1 - прежний
+                                -- 0-100 с шагом 5 был неуправляемым, значения
+                                -- выше 10 глушили всё подряд, а детализация
+                                -- в рабочем диапазоне отсутствовала
                                 { id = "loud_th", type = "track", val = 2,
-                                        def = defaults.loud_th, min = 0, max = 100, step = 5 },
+                                        def = defaults.loud_th, min = 1, max = 10, step = 1 },
                         } },
                         { id = "size", sh = true, text = "ui_mcm_sound_vision_section_size", gr = {
                                 { id = "title_size", type = "title", text = "ui_mcm_sound_vision_section_size" },
@@ -303,6 +314,19 @@ function on_mcm_load()
                                         def = defaults.vign_core, min = 10, max = 80, step = 5 },
                                 { id = "vign_full", type = "track", val = 2,
                                         def = defaults.vign_full, min = 40, max = 150, step = 10 },
+                        } },
+                        -- v2.9.5: прозрачность вблизи - кольца источников совсем
+                        -- рядом не перекрывают обзор: в упор кольцо рисуется с
+                        -- near_alpha яркости, дальше эффект плавно тает. Отпускание
+                        -- у стены и у пинятых колец - как у виньетки (см. рендер).
+                        { id = "near", sh = true, text = "ui_mcm_sound_vision_section_near", gr = {
+                                { id = "title_near", type = "title", text = "ui_mcm_sound_vision_section_near" },
+                                -- формат значений - как у яркости за стеной
+                                -- (occ_wall): проценты 0-100 с шагом 5
+                                { id = "near_alpha", type = "track", val = 2,
+                                        def = defaults.near_alpha, min = 0, max = 100, step = 5 },
+                                { id = "near_dist", type = "track", val = 2,
+                                        def = defaults.near_dist, min = 1, max = 20, step = 1 },
                         } },
                         -- v2.8: учёт перекрытия - видимые источники не закрывают
                         -- противника, источники за стеной - мутные размытые ореолы

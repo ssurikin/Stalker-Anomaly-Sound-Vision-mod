@@ -55,9 +55,9 @@
 <string id="ui_mcm_sound_vision_detect_phys_sens_desc"><text>How far an object must move to count as "makes sound". Lower = more sensitive (more rings). Default 12 cm.</text></string>
 <string id="ui_mcm_sound_vision_section_hearing"><text>Hearing (audibility)</text></string>
 <string id="ui_mcm_sound_vision_hearing_by_loudness"><text>Show only audible sounds</text></string>
-<string id="ui_mcm_sound_vision_hearing_by_loudness_desc"><text>Every caught sound is shown; the optional "Hearing threshold" (default 10) applies on top, so this only affects world polling: on - per-category range cap, off - the single detection radius. Keep it on.</text></string>
+<string id="ui_mcm_sound_vision_hearing_by_loudness_desc"><text>Every caught sound is shown; the optional "Hearing threshold" (default 4) applies on top, so this only affects world polling: on - per-category range cap, off - the single detection radius. Keep it on.</text></string>
 <string id="ui_mcm_sound_vision_hearing_loud_th"><text>Hearing threshold (ppt)</text></string>
-<string id="ui_mcm_sound_vision_hearing_loud_th_desc"><text>Minimum loudness at the player for a ring to be drawn, in thousandths of full loudness. Higher - fewer distant quiet sounds (footsteps in the next room, far voices), lower - more rings. 0 - show everything. Default 10. Shot, reload and hit markers ignore this threshold: they are placed by fact and are never hidden.</text></string>
+<string id="ui_mcm_sound_vision_hearing_loud_th_desc"><text>Minimum loudness at the player for a ring to be drawn, in thousandths of full loudness. Higher - fewer distant quiet sounds (footsteps in the next room, far voices), lower - more rings. Range 1-10 with step 1, default 4. Shot, reload and hit markers ignore this threshold: they are placed by fact and are never hidden.</text></string>
 <string id="ui_mcm_sound_vision_detect_npc_shots"><text>Guaranteed shot channel</text></string>
 <string id="ui_mcm_sound_vision_detect_npc_shots_desc"><text>The red ring is placed by fact: every 0.2 s the ammo counter of each stalker within 250 m is read - if it drops, a shot happened. Works on any build, with any weapon pack, and for a lone shooter with no other NPCs nearby. Also: when you get hit, a ring is placed on the attacker immediately. Suppressors are respected: silenced shots show at a shorter range.</text></string>
 <!-- Center vignette (v2.8) -->
@@ -70,6 +70,12 @@
 <string id="ui_mcm_sound_vision_vignette_vign_core_desc"><text>How far from the screen center the dim zone extends, percent of the way from center to screen edge. Rings inside it keep the "Center brightness".</text></string>
 <string id="ui_mcm_sound_vision_vignette_vign_full"><text>Full brightness radius (%)</text></string>
 <string id="ui_mcm_sound_vision_vignette_vign_full_desc"><text>Distance from the center where rings reach full brightness again, percent of the way to the screen edge. 100 = at the edges. Between the dim zone and this radius brightness grows smoothly.</text></string>
+<!-- Near transparency (v2.9.5) -->
+<string id="ui_mcm_sound_vision_section_near"><text>Near transparency</text></string>
+<string id="ui_mcm_sound_vision_near_near_alpha"><text>Near transparency (%)</text></string>
+<string id="ui_mcm_sound_vision_near_near_alpha_desc"><text>How bright rings of very close sources remain: a source right next to you is drawn at this percent of its usual brightness. Default 30 - a ring at arm's length shows at 30% brightness and does not cover your view. Farther away the effect fades smoothly - there is no sharp color boundary. Rings pinned to the screen edge (a sound behind your back) and rings of sources behind walls are never dimmed.</text></string>
+<string id="ui_mcm_sound_vision_near_near_dist"><text>Near transparency strength (m)</text></string>
+<string id="ui_mcm_sound_vision_near_near_dist_desc"><text>Distance at which the near transparency applies in full (default 10 m): sources closer than this keep the "Near transparency" brightness. Beyond it the effect fades smoothly and disappears at twice this distance.</text></string>
 <!-- Walls and visibility (v2.8) -->
 <string id="ui_mcm_sound_vision_section_occlusion"><text>Walls and visibility</text></string>
 <string id="ui_mcm_sound_vision_occlusion_occ_on"><text>Wall awareness</text></string>

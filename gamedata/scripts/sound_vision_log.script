@@ -83,7 +83,7 @@ local function init_sink()
                         local ok2, fh2 = pcall(io.open, sink_path, "a")
                         if ok2 and fh2 then
                         pcall(fh2.write, fh2, string.format(
-                                "---- sound_vision v2.9.4 session, file sink: %s (t=%d)\n",
+                                "---- sound_vision v2.9.5 session, file sink: %s (t=%d)\n",
                                 sink_path, time_global()))
                                 pcall(fh2.close, fh2)
                         end

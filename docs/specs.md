@@ -34,14 +34,17 @@ through walls.
 **Accessibility contract (since v2.7): every sound delivered to the mod is always shown.**
 This covers both everything the engine broadcast over the AI hearing channel and every NPC
 shot (the mod reads stalker ammo counters itself — the channel depends on neither sound
-packs nor game executables). The optional "Hearing threshold" MCM option (v2.8.2, default
-10 ppt) can hide barely audible distant sounds — shot markers are never filtered.
+packs nor game executables). The optional "Hearing threshold" MCM option (v2.8.2; since
+v2.9.5 the slider is 1–10 ppt with step 1, default 4) can hide barely audible distant
+sounds — shot markers are never filtered.
 
 **Layered indication (since v2.8).** Rings dim in the screen center (that is where you
 look with your own eyes), directly visible sources turn translucent, while sources behind
 a wall are the opposite — the most noticeable: blurred halos brighter than visible ones,
 and the center vignette does not hide them (v2.8.1). A hearing person hears the enemy
-behind the wall — a deaf player must see him.
+behind the wall — a deaf player must see him. Rings of sources **very close to the
+player** fade smoothly as well (v2.9.5, [5.5](#55-near-transparency-v295)) so a footstep
+at arm's length does not cover the view.
 
 Ring → color mapping:
 
@@ -167,7 +170,11 @@ Threshold policy history: in v2.7 the loudness gate was removed entirely (hearin
 sounds — engine facts — were always shown). In v2.8.2 the threshold returned as an MCM
 setting (default 10 ppt: the anomaly hum at 48 m — 0.0135 — passes, while barely audible
 distant footsteps can be hidden; 0 — show everything). Weapon, reload and hit markers
-ignore it.
+ignore it. In v2.9.5 the slider was narrowed to **1–10 ppt with step 1, default 4**: the
+old 0–100 range with step 5 was unmanageable (anything above 10 ppt silenced nearly
+everything, with no granularity in the working range); stored values of older versions
+are clamped into 1–10 — with the new default the same hum at 48 m still passes
+(0.0135 > 0.004), and 1 ppt is the practical "show everything" floor.
 
 What is visible up to (with defaults):
 
@@ -302,6 +309,43 @@ Regression suite: `tests/test_projection_mock.py` (31 checks, six scenarios) —
 unchanged, manual output equals the engine formula, sentinel handling, dead-path
 safety, resolution change. Any edit to `sound_vision_projection.script` must keep it
 green.
+
+### 5.5 Near transparency (v2.9.5)
+
+The center vignette ([5.1](#51-center-vignette-v28)) dims rings **angularly** (in the
+crosshair zone); near transparency dims them **by real distance to the player**: a
+source at arm's length — even if you are looking away and its ring lands at the screen
+edge — should not cover the view. The alpha multiplier chain gains one more factor:
+
+```
+nmul = 1 − (1 − near_alpha) · w(d)
+w(d) = 1                                    d ≤ near_dist
+w(d) = 1 − smoothstep((d − near_dist)/near_dist)   near_dist < d < 2·near_dist
+w(d) = 0                                    d ≥ 2·near_dist
+```
+
+With the defaults (`near_alpha = 0.30`, `near_dist = 10` m) a source right next to you
+is drawn at 30 % of its usual brightness, the effect holds full strength up to 10 m,
+then fades smoothly and disappears at 20 m. The smoothstep taper (zero slope on both
+ends, `NEAR_TAPER_MULT = 2` in `sound_vision_render`) is the "no sharp color change"
+requirement: there is no distance at which the factor jumps.
+
+Details:
+
+- **the distance is live** — camera-to-source, recomputed every frame (the camera
+  position idiom is shared with `sound_vision_occlusion`), so walking toward a source
+  fades its old rings continuously;
+- **the same release channels as the vignette**: rings pinned to the screen edge
+  (`1 − b`) and sources **behind a wall** (`1 − occ_s`) are exempt — the direction of a
+  sound behind your back and the wall cue are exactly what a deaf player must not lose;
+  both releases ride the already-smoothed blend/occlusion channels, so there is no
+  flicker at the boundary either;
+- explosions are not exempt: a blast at arm's length is visible in the world itself,
+  and its ring fading to 30 % does not lose the "where did it boom" direction;
+- MCM options follow the project's existing formats: "Near transparency" is a 0–100 %
+  track like "Behind-wall brightness", "Near transparency strength" is a meters track
+  1–20 with step 1 (defaults 30 % and 10 m) — the section sits between "Center
+  vignette" and "Walls and visibility".
 
 ## 6. Explosions (v2.9)
 
@@ -538,8 +582,11 @@ Every toggle is logged as `CONFIG hotkey toggle: enabled=... (persisted=...)`; a
   polling period `WPN_POLL_MS = 200` and its radius `WPN_POLL_D = 250` — in
   `sound_vision.script`;
 - `PIN_MARGIN = 40` (edge margin) — in `sound_vision_projection`;
-- `EDGE_BLEND_TAU = 120` (edge↔frame transition smoothness, ms) and `OCC_TAU_MS = 120`
+- `EDGE_BLEND_TAU = 120` (edge↔frame transition smoothness, ms) and `OCC_TAU_MS = 200`
   (smoothing of the "visible ↔ behind the wall" switch, ms) — in `sound_vision_render`;
+- `NEAR_TAPER_MULT = 2` (near-transparency fade reach, in `near_dist` radii: full
+  strength up to `near_dist`, gone at `near_dist × NEAR_TAPER_MULT`) — in
+  `sound_vision_render`;
 - `OCC_TTL_MS = 350` (source state cache life), `RAYS_FRAME = 2` (ray budget per frame),
   `NEAR_M = 1.5` (close sources are seen without a ray), `LOS_EPS_M = 0.45` (a hit right
   next to the point does not count as a wall) — in `sound_vision_occlusion`.
