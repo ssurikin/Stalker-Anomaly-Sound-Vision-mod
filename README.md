@@ -3,7 +3,8 @@
 ![Sound Vision - mod cover](docs/images/sound_vis_mod_cover.png)
 
 Sound Vision is an accessibility mod for **S.T.A.L.K.E.R.: Anomaly** (1.5.1 / 1.5.2 / 1.5.3,
-including GAMMA and other builds). It is built for deaf and hard-of-hearing players: the
+including GAMMA and other builds) and for the **Android mobile port** of Anomaly
+(since v2.9.4). It is built for deaf and hard-of-hearing players: the
 game draws **expanding rings right on the screen** at the point of any sound source - even
 **through walls**. What other players hear, you see.
 
@@ -56,6 +57,14 @@ game draws **expanding rings right on the screen** at the point of any sound sou
 Copy the `gamedata` folder from the archive into the game root (where `AnomalyLauncher.exe`
 lives), merging folders. No existing files will be overwritten.
 
+### Android (mobile port)
+Copy the `gamedata` folder into the port's game folder on the device (next to its
+`gamedata` / `openxray` folders), merging folders — the same "new files only" rules
+apply, nothing of the port is overwritten. MCM works on the port, including the Debug
+section: if anything looks wrong, enable **"Debug log"** and send the `sv_debug.log`
+file that appears next to the port's appdata (`openxray/appdata`) — it contains the
+full mod pipeline log, including which projection path the engine answered.
+
 ### Upgrading from previous versions
 Just remove the old version (deactivate in MO2) and install the fresh one on top: file
 names did not change, nothing needs manual editing.
@@ -63,6 +72,8 @@ names did not change, nothing needs manual editing.
 ### Requirements
 - **S.T.A.L.K.E.R.: Anomaly 1.5.1 or newer.** Everything works on vanilla executables -
   modded exes are not required.
+- **Android mobile port — supported** (since v2.9.4): rings, wall occlusion and MCM work
+  there; the mod detects the port's engine capabilities automatically.
 - **MCM (Mod Configuration Menu)** - optional. Without it the mod runs with default
   settings (enabled, every caught sound is shown).
 
@@ -101,11 +112,16 @@ Everything is configured in the MCM, and every option has a description on hover
 - The mod consists **only of new files** with unique names (`sound_vision*`): no vanilla
   file is overwritten, no conflicts with other add-ons.
 - Works alongside other hearing addons (for example, mods that modify `xr_danger.script`).
+- Works on the **Android mobile port of Anomaly** (since v2.9.4): where the stock
+  `world2ui` projection export is silent, the mod automatically falls back to the
+  engine's `level`-namespace export and then to its own projection — rings and edge
+  pinning work the same. PC behavior is untouched.
 
 ## For developers
 
-Architecture, sound channels, the occlusion and vignette internals, constants, diagnostics
-and the debug log - in the technical specification:
-**[docs/specs.md](docs/specs.md)**.
+Architecture, sound channels, the occlusion and vignette internals, the projection path
+chain, constants, diagnostics and the debug log - in the technical specification:
+**[docs/specs.md](docs/specs.md)**. An out-of-game regression suite for the projection
+lives in **[tests/](tests/README.md)**.
 
 ---

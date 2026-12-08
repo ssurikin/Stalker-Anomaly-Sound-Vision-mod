@@ -75,16 +75,25 @@ gamedata/
 │   ├── sound_vision_overrides.script        manual user type pool (edited per build)
 │   ├── sound_vision_events.script           event queue: audibility, anti-spam, scale
 │   ├── sound_vision_detect.script           world polling: footsteps, physics, zones, bolt (4 Hz)
-│   ├── sound_vision_projection.script       world -> HUD: projection and edge pinning
+│   ├── sound_vision_projection.script       world -> HUD: projection path chain
+│   │                                        (engine world2ui -> level.* -> manual Lua
+│   │                                        projection, v2.9.4) and edge pinning
 │   ├── sound_vision_render.script           ring pool, animation, transition smoothing,
 │   │                                        center vignette, occlusion (v2.8)
 │   ├── sound_vision_occlusion.script        line of sight: ray_pick, cache, ray budget (v2.8)
-│   ├── sound_vision_log.script              debug log (tags HEAR/GATE/QUEUE/RENDER/OCC)
+│   ├── sound_vision_log.script              debug log: console printf + file sink
+│   │                                        sv_debug.log (mobile ports, v2.9.4)
 │   └── sound_vision_mcm.script              MCM tree + get_config()
 └── textures/ui/
     ├── sv_ring.dds                          white ring (uncompressed DDS 128×128)
     └── sv_ring_soft.dds                     blurred ring for behind-wall halos (v2.8,
                                              peak = hard one since v2.8.1)
+
+tests/
+├── README.md                                what the suite pins down, how to run
+└── test_projection_mock.py                  out-of-game regression suite: the real
+                                             projection script runs in embedded LuaJIT
+                                             (lupa) against mock X-Ray globals (v2.9.4)
 ```
 
 SRP: one module — one responsibility; dependencies are unidirectional and link lazily,
@@ -245,6 +254,54 @@ the screen edge **on its own half** (like quest markers): a sound on the left �
 at the left edge, and so on. The transition is smooth in both directions (EDGE_BLEND_TAU);
 a source strictly behind your back keeps the last known side. The ring size at the edge is
 the same as in frame — it depends only on the distance to the source.
+
+### 5.4 World → HUD projection (v2.9.4)
+
+The renderer needs UI pixels for every sound point. The engine export `world2ui` is the
+source of truth; per the xray-monolith sources (`src/xrGame/level_script.cpp`, the export
+is registered with `module(L, "level")`, and the mobile port carries the same code plus
+`world2ui_with_depth` and `ui2world` — see the `libxrcop.so` strings and PR #386):
+
+- correct Lua name: **`level.world2ui`** (the `game.world2ui` binding is what works on
+  the PC executables this mod targets — on some mobile ports it exists but returns
+  `nil` for every point, which is what the device log `sv_debug.log` showed);
+- output space: **UI_BASE 1024×768, top-left origin** — the engine divides screen pixels
+  by `(W/1024, H/768)`, so the resolution cancels out and the screen center is always
+  `(512, 384)`;
+- rejected points (behind the camera, out of frame) come back as the sentinel
+  **`{-9999, 0}`** on xray-monolith (the mod treats anything ≤ −9000 as "off-screen");
+  some ports return `nil` instead.
+
+Because builds differ, the projection is a **path chain** — the first path that returns
+a real point at calibration is locked in until the resolution changes:
+
+1. **`game.world2ui(v, false, false)`** — the PC path, tried first and unchanged: on PC
+   it answers from the first call, so the code below never runs and PC behavior is
+   bit-for-bit what it was before v2.9.4 (guaranteed by `tests/test_projection_mock.py`,
+   scenario A);
+2. **`level.world2ui`** — the namespace per the engine sources; arities 3/2/1 are probed
+   (extra arguments either raise a Lua error under luabind or are silently ignored by a
+   C function — only a numeric point locks the arity);
+3. **`world2ui_with_depth`** (`game.` then `level.`) — same math, `Fvector3 {x, y, depth}`;
+4. **manual Lua projection** — independent of any engine export: a camera basis from
+   `device().cam_dir` (the same basis the edge pinning uses), frustum half-angle
+   coefficients `kx`/`ky` calibrated from three `ui2world` rays (center, +50 px right,
+   +50 px down — the inverse mapping is ground truth for the real matrix; the ray signs
+   also auto-detect mirrored axes, `flip_r`/`flip_u`), or, if `ui2world` is not callable
+   from Lua (its `Fvector2` argument has no stock Lua constructor), from
+   `device().fov` (vertical, degrees) × aspect. The output space is the same UI_BASE
+   1024×768, so pinning math is shared by all paths.
+
+Calibration probes a point 10 m straight ahead (must project near the center) and a
+point offset ~8.6° to the right (fixes the horizontal sign `s` for pinning). A failed
+calibration retries every 2 s; every path decision and every failure reason is logged
+(`PROJ` tag, see [13](#13-diagnostics-debug-log)). Calibration errors are caught and
+logged too — a swallowed `pcall` error would otherwise be invisible on a device.
+
+Regression suite: `tests/test_projection_mock.py` (31 checks, six scenarios) — PC
+unchanged, manual output equals the engine formula, sentinel handling, dead-path
+safety, resolution change. Any edit to `sound_vision_projection.script` must keep it
+green.
 
 ## 6. Explosions (v2.9)
 
@@ -501,14 +558,27 @@ The global table `sound_vision_debug`:
 
 The debug log lives in `sound_vision_log.script` (Twitch Integration style):
 `dbg(tag, fmt, ...)` → `printf("[sound_vision][TAG] ...")`; the switch is `mc.debug_logs`,
-the rate filter is `rate(key, ms)`.
+the rate filter is `rate(key, ms)`. `force(tag, fmt, ...)` skips only the rate filter —
+since v2.9.4 it is gated by the same switch (before that it wrote unconditionally,
+which littered the game root with `sv_debug.log` for players with debugging off). Every
+written line goes to the console printf **and** to the file sink (see 13).
 
 ## 13. Diagnostics (debug log)
 
 If "the sound is audible but there are no rings" — enable in the MCM (Sound Vision →
 **Debug**) the **"Debug log"** and open the game log (`appdata\logs\xray_<name>.log`).
 Every event passes a pipeline, and every layer writes its own line prefixed
-`[sound_vision]`:
+`[sound_vision]`.
+
+**File sink (v2.9.4, mobile ports).** The mobile Anomaly ports do not capture script
+`printf` into the engine log, so with the same "Debug log" checkbox on, every line is
+also appended to a plain-text file `sv_debug.log`. Candidate locations, first writable
+wins: the Anomaly Android port appdata
+(`/storage/emulated/0/Download/S.T.A.L.K.E.R. Anomaly/openxray/appdata/sv_debug.log`),
+the trilogy Android port appdata (`/storage/emulated/0/Download/Stalker/openxray/appdata/`),
+PC — the game root. Each session appends a `---- sound_vision v2.9.4 session` header, so
+a fresh build is easy to confirm on the device. Nothing is written while the checkbox
+is off.
 
 | Tag | What it writes |
 |---|---|
@@ -520,6 +590,7 @@ Every event passes a pipeline, and every layer writes its own line prefixed
 | `BOOM` | `explosive_item_on_explode` callback (modded exes): a barrel/mine exploded — ring at its position (v2.9) |
 | `GATE` | the queue **rejected** the event and why: `too far`, `below threshold` (weapon is never cut), `no loudness data`, `throttle` (weapon is never cut), `merged into explosion` (v2.9), `category off`, `mod disabled` |
 | `QUEUE` | the queue **accepted** the event — a ring is placed; `evicted oldest … weapon protected` (v2.7); `absorbed by explosion` (v2.9) |
+| `PROJ` | projection (v2.9.4): at HUD creation a raw dump of every engine export answer (`game.world2ui`, `level.world2ui`, `world2ui_with_depth`, `ui2world` — type and value, so `nil` vs a broken userdata is distinguishable); calibration results `cal ok [path]` / `cal fail [path]: reason`; the rate-limited `to_screen` result with the active path; caught calibration errors |
 | `OCC` | occlusion (v2.8): `ray_pick` availability; ACCEPTED state changes — `visible (clear LOS)` / `occluded (wall)`; `flap suppressed` — corner/fence flicker suppressed; feature disabled on a broken binding |
 | `RENDER` | `shown` — the indicator is on screen (+ `occ=seen/wall/?`); `FAILED` — the event died without ever being projected; `HUD hidden` — a menu on top |
 | `TYPES` | sound type log (its own checkbox, independent of the master switch) |
@@ -561,6 +632,28 @@ log stays readable. Turn it off after diagnosing.
   *add* `npc_on_hear_callback` handlers, they do not interfere with each other.
 - Works on vanilla executables 1.5.1+; works on modded exes too.
 
+**Mobile (Android) ports — supported since v2.9.4.** The mod runs on the Android ports
+of Anomaly (e.g. `S.T.A.L.K.E.R. Anomaly` with the `openxray` folder on the device) and
+is verified in play there (rings, occlusion, MCM). What makes it work:
+
+- the **projection path chain** ([5.4](#54-world--hud-projection-v294)): some ports do
+  not answer `game.world2ui`, so the mod falls back to `level.world2ui`, then to
+  `world2ui_with_depth`, then to its own Lua projection calibrated from `ui2world` rays
+  or `device().fov` — the rings and edge pinning survive whichever of the four answers;
+- **occlusion** uses `level.ray_pick`, which the port exports (confirmed on device);
+- **MCM works on the port** — every option including "Debug log";
+- **diagnostics**: with "Debug log" on, the log goes to the file sink `sv_debug.log`
+  next to the port's appdata (see [13](#13-diagnostics-debug-log)) — printf is not
+  visible in the port's engine log, so this file is the thing to send when reporting a
+  mobile issue;
+- UI textures use the uncompressed-DDS route with a `textures_descr` entry and an
+  `_16`-variant (v2.9.3 mobile texture compatibility), which the port's renderer loads
+  reliably.
+
+The PC path of the projection (and everything else) is untouched by the mobile work:
+on PC executables `game.world2ui` answers immediately and the mod behaves exactly as
+before v2.9.4 — pinned by `tests/test_projection_mock.py`.
+
 ## 15. References
 
 - `docs/references/Звук в Аномалии.md` — engine facts about sound (the audibility model,
@@ -570,3 +663,9 @@ log stays readable. Turn it off after diagnosing.
 - Engine sources: github.com/themrdemonized/xray-monolith (`xr_hear.script`,
   `xr_motivator.script`, `IGame_Level.cpp`, `step_manager.cpp`, `Explosive.cpp`,
   `key_binding_registrator_script.cpp`, `Level_input.cpp`).
+- UI casting exports (`world2ui`, `world2ui_with_depth`, `ui2world`): xray-monolith
+  `src/xrGame/level_script.cpp` and PR #386; the Lua signatures are documented in the
+  repo's `gamedata/scripts/lua_help_ex.script` — the projection contract in
+  [5.4](#54-world--hud-projection-v294) is derived from that source plus device logs.
+- Out-of-game regression suite: `tests/README.md` (embedded-LuaJIT mock of the
+  projection path chain).
