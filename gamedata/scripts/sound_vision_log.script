@@ -82,9 +82,9 @@ local function init_sink()
                         -- маркер начала сессии (файл общий для всех запусков)
                         local ok2, fh2 = pcall(io.open, sink_path, "a")
                         if ok2 and fh2 then
-                                pcall(fh2.write, fh2, string.format(
-                                        "---- sound_vision session, file sink: %s (t=%d)\n",
-                                        sink_path, time_global()))
+                        pcall(fh2.write, fh2, string.format(
+                                "---- sound_vision v2.9.4 session, file sink: %s (t=%d)\n",
+                                sink_path, time_global()))
                                 pcall(fh2.close, fh2)
                         end
                         return

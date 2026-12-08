@@ -5,8 +5,34 @@
 -- к краю экрана для источников вне кадра/за спиной. Отрисовкой, пулом
 -- колец и сглаживанием не занимается - их делает sound_vision_render.
 --
--- game.world2ui() честна только для точек ПЕРЕД камерой и в кадре. Для точек
--- за камерой перспектива ЗЕРКАЛИТ координаты (тот самый "зеркальный" ореол),
+-- Источники правды по движку (xray-monolith, src/xrGame/level_script.cpp):
+--   world2ui регистрируется через module(L, "level") -> в lua это
+--   level.world2ui; game.world2ui - алиас/дубликат порта, поведение
+--   которого может отличаться (на мобильном порте через game.* приходил
+--   nil на всё, см. sv_debug.log устройства).
+--   Возвращаемое пространство - UI_BASE 1024x768 от левого-верхнего угла:
+--   x = (1+ndc.x)/2*W / (W/1024) = (1+ndc.x)*512, y = (1-ndc.y)*384,
+--   т.е. разрешение сокращается. Отклонённые точки (за камерой/вне кадра)
+--   движок даёт сентинелом {-9999,0}; порт может давать nil.
+--
+-- Пути проекции (первый рабочий становится активным):
+--   1. game.world2ui  - путь ПК: в обычной игре на ПК отвечает точкой с
+--      первого вызова, до ступеней ниже код не доходит - поведение ПК
+--      не меняется;
+--   2. level.world2ui - правильный namespace по исходнику xray-monolith
+--      (module(L, "level")); на мобильном порте game.world2ui отдаёт nil
+--      на всё (sv_debug.log устройства), а level.* может работать;
+--   3. world2ui_with_depth (game., затем level.) - та же математика,
+--      Fvector3-возврат {x, y, depth};
+--   4. ручная проекция в lua - камерный базис из device().cam_dir,
+--      коэффициенты фрустума калибруются лучами level.ui2world
+--      (обратное отображение - ground truth матрицы), при его
+--      недоступности - из device().fov и аспекта. Не зависит ни от
+--      world2ui, ни от матриц рендера - работает всегда, где жив
+--      cam_dir (на порте проверено: окклюзия на лучах работает).
+--
+-- game.world2ui() честна только для точек ПЕРЕД камерой и в кадре. Для
+-- точек за камерой перспектива ЗЕРКАЛИТ координаты ("зеркальный" ореол),
 -- для точек вне кадра - даёт сырые/мусорные значения. Поэтому всё, что не
 -- попало в кадр, проецируем сами: строим камерный базис (вперёд/право/верх),
 -- берём направление на источник и прижимаем кольцо к краю экрана, как
@@ -16,12 +42,14 @@
 -- Источник строго за спиной (в пределах 0.3 м от вертикали "прямо назад")
 -- держит последнюю известную сторону (ev.side), не прыгая между краями.
 --
--- Калибровка (2 пробы у движка, раз в 2 сек):
---   - точка в 10 м прямо по взгляду -> центр экрана (cx, cy) в UI-пикселях;
---   - точка, смещённая на ~8.6 градуса по горизонтали -> знак "право" (s),
---     страховка от любой ориентации осей движка.
--- Границы экрана в UI-пикселях: (0..2*cx, 0..2*cy). Калибровка не зависит
--- от дистанции и направления взгляда; пересчитывается при смене разрешения.
+-- Калибровка:
+--   - путь 1/2: точка в 10 м прямо по взгляду -> центр экрана (cx, cy) в
+--     UI-пикселях; точка, смещённая на ~8.6 градуса по горизонтали ->
+--     знак "право" (s), страховка от любой ориентации осей движка.
+--   - путь 3: kx/ky из лучей ui2world: для ui-точек (512,384), (562,384),
+--     (512,434) берём направления лучей из камеры, раскладываем на базис;
+--     известные пиксельные смещения дают kx/ky И знаки осей (автофлип).
+--   Границы экрана в UI-пикселях: (0..2*cx, 0..2*cy).
 --
 -- Экспорт:
 --   to_screen(x, y, z, ev) -> sx, sy, edge | nil
@@ -31,20 +59,30 @@
 --   screen_bounds() -> cx, cy | nil - размеры экрана в UI-пикселях
 --       (для поджима колец у края в рендере).
 --   reset()   - сброс калибровки (UI-пространство сменилось).
---   probe()   - проба доступности game.world2ui (вызывается при создании HUD).
+--   probe()   - проба экспортов проекции (вызывается при создании HUD).
 -- ============================================================================
 
 local tmp_v3 = vector()
 local OFFSCREEN = -9000
 local PIN_MARGIN = 40          -- отступ прижатого кольца от края экрана, UI-пикселей
+local UI_CX, UI_CY = 512, 384  -- центр UI_BASE (пространство 1024x768)
 
 local cal = nil                -- { cx, cy, s } - калибровка проекции
 local cal_next_try = 0
 local cal_v = vector()
 local last_rx, last_rz = 1, 0  -- базис "право" для взгляда строго вверх/вниз
 
-local w2u_arity = nil         -- рабочая арность game.world2ui: 3 / 2 / 1
-local w2u_dead = false        -- ни одна арность не вызвалась (экспорт не работает)
+local w2u_fn = nil             -- рабочий экспорт world2ui (level.* или game.*)
+local w2u_name = "-"
+local w2u_arity = nil          -- его рабочая арность: 3 / 2 / 1
+local w2u_nil_streak = 0       -- подряд идущие пустые ответы
+local w2u_dead = false         -- экспорт признан нерабочим (не звать больше)
+
+local manual = nil             -- { kx, ky } - ручная проекция (UI 1024x768)
+local manual_src = "-"         -- ui2world | fov
+local pin_y_flip = 1           -- поправка "верха" для пина (путь 3)
+
+local cal_fail_logged = 0
 
 -- Безопасное чтение .x/.y результата: движок возвращает вектор-объект
 -- (userdata со свойствами) или таблицу - проверяем одинаково для обоих.
@@ -57,45 +95,47 @@ local function vxy(res)
         return nil
 end
 
--- Вызов game.world2ui с перебором арности (3/2/1 аргумент). Мобильный форк
--- экспортирует world2ui (символ есть в libxrcop.so), но сигнатура может
--- отличаться от ПК; несовпадение ловится pcall и не должно убивать
--- проекцию молча. Первая арность, вернувшая число, запоминается.
+-- Вызов рабочего world2ui. Арность запирается только на НЕпустом ответе:
+-- в Lua вызов C-функции с лишними аргументами не ошибка, поэтому
+-- "успешный" nil ещё ничего не говорит о сигнатуре.
 local function w2ui_raw(v)
+        if w2u_dead or w2u_fn == nil then return nil end
         local tries = w2u_arity and { w2u_arity } or { 3, 2, 1 }
         for i = 1, #tries do
                 local n = tries[i]
                 local ok, res
                 if n == 3 then
-                        ok, res = pcall(game.world2ui, v, false, false)
+                        ok, res = pcall(w2u_fn, v, false, false)
                 elseif n == 2 then
-                        ok, res = pcall(game.world2ui, v, false)
+                        ok, res = pcall(w2u_fn, v, false)
                 else
-                        ok, res = pcall(game.world2ui, v)
+                        ok, res = pcall(w2u_fn, v)
                 end
                 if ok then
-                        -- вызов прошёл: арность верна, даже если точки нет
-                        -- (за камерой) - это не ошибка сигнатуры
-                        w2u_arity = w2u_arity or n
-                        return res
+                        if res ~= nil then
+                                w2u_arity = n
+                                w2u_nil_streak = 0
+                                return res
+                        end
+                        -- вызов прошёл, но точки нет: если арность ещё не
+                        -- заперта - пробуем следующую (совпадение сигнатуры
+                        -- подтверждается только точкой)
                 end
         end
-        w2u_dead = true
+        if w2u_arity == nil then
+                w2u_nil_streak = w2u_nil_streak + 1
+                -- серия пустых ответов без рабочей арности: экспорт есть,
+                -- но точек не даёт - не тратим кадр на него впредь
+                if w2u_nil_streak >= 8 then
+                        w2u_dead = true
+                        local L = _G.sound_vision_log
+                        if L then
+                                L.force("PROJ", "%s gives no points on %d calls - engine path abandoned",
+                                        w2u_name, w2u_nil_streak)
+                        end
+                end
+        end
         return nil
-end
-
-local function probe_world2ui()
-        local L = _G.sound_vision_log
-        local res = w2ui_raw(tmp_v3:set(0, 0, 0))
-        if L then
-                if res then
-                        L.force("PROJ", "world2ui available, arity=%d", w2u_arity or -1)
-                else
-                        L.force("PROJ", "world2ui %s",
-                                w2u_dead and "NOT callable on this build (all arities failed)"
-                                        or "callable, probe returned no point")
-                end
-        end
 end
 
 -- Строгая проекция: для точек вне кадра/за камерой возвращает мусор или nil,
@@ -107,52 +147,386 @@ local function w2ui(v)
         return nil
 end
 
-local cal_fail_logged = 0
+-- ---------------------------------------------------------------------------
+-- Ручная проекция (путь 4). Камерный базис из cam_dir; соглашение осей ТО
+-- ЖЕ, что в пине ниже (rx = f.z/hl, rz = -f.x/hl), флипы из калибровки.
+-- Формулы повторяют движок: nx = tan(a)/kx, ui x = (1+nx)*512, y = (1-ny)*384.
+-- ---------------------------------------------------------------------------
+local function cam_basis()
+        local d = device()
+        local f = d.cam_dir
+        local hl = math.sqrt(f.x * f.x + f.z * f.z)
+        if hl < 1e-3 then return nil end        -- взгляд строго вверх/вниз
+        local rx, rz = f.z / hl, -f.x / hl      -- "право" (как в пине)
+        -- "верх" = cross(F, R): та же формула, что в пине
+        local ux, uy, uz = f.y * rz, f.z * rx - f.x * rz, -f.y * rx
+        -- таблица, а не мультивозврат: `local b = cam_basis()` обрезал бы
+        -- мультивозврат до первого значения и распаковка дала бы nil
+        return { f = f, rx = rx, rz = rz, ux = ux, uy = uy, uz = uz }
+end
+
+local function manual_project(x, y, z)
+        local b = cam_basis()
+        if not b then return nil end
+        local f, rx, rz, ux, uy, uz = b.f, b.rx, b.rz, b.ux, b.uy, b.uz
+        local d = device()
+        local cp = d.cam_pos
+        local dx, dy, dz = x - cp.x, y - cp.y, z - cp.z
+        local zf = dx * f.x + dy * f.y + dz * f.z
+        if zf <= 1e-3 then return nil end       -- за камерой/в плоскости
+        local u = dx * rx + dz * rz
+        local v = dx * ux + dy * uy + dz * uz
+        local nx = (u / zf) / manual.kx
+        local ny = (v / zf) / manual.ky
+        if math.abs(nx) > 1 or math.abs(ny) > 1 then return nil end
+        return (1 + nx) * UI_CX, (1 - ny) * UI_CY
+end
+
+-- Единая точка проекции: движковый экспорт, иначе ручная проекция.
+-- (Определена ПОСЛЕ manual_project - в Lua локальная функция видна только
+-- после объявления, вызов до объявления дал бы nil-call в рантайме.)
+local function project(v)
+        local res = w2ui(v)
+        if res == nil and manual then
+                local x, y = manual_project(v.x, v.y, v.z)
+                if x then
+                        return { x = x, y = y }
+                end
+                return nil
+        end
+        return res
+end
+
+-- Подбор ui2world и формы аргумента (Fvector2 в lua возможен как vector2,
+-- как таблица или как vector():set(x,y,0) - зависит от биндинга).
+local ui2w_fn = nil            -- callable ui2world/ui2world_offscreen
+local ui2w_form = nil          -- "vector2" | "table" | "vec3"
+local tmp_v2u = nil            -- переиспользуемый vector2, если есть
+
+local function ui2w_call(ux, uy)
+        if ui2w_fn == nil or ui2w_form == nil then return nil end
+        local ok, res
+        if ui2w_form == "vector2" then
+                ok, res = pcall(ui2w_fn, tmp_v2u:set(ux, uy))
+        elseif ui2w_form == "table" then
+                ok, res = pcall(ui2w_fn, { x = ux, y = uy })
+        else
+                ok, res = pcall(ui2w_fn, tmp_v3:set(ux, uy, 0))
+        end
+        if ok and res ~= nil then return res end
+        return nil
+end
+
+local function norm_dir(px, py, pz)
+        local d = device()
+        local cp = d.cam_pos
+        local dx, dy, dz = px - cp.x, py - cp.y, pz - cp.z
+        local l = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if l < 1e-6 then return nil end
+        return dx / l, dy / l, dz / l
+end
+
+-- Калибровка ручной проекции лучами ui2world: kx/ky + автопроверка осей.
+local function calibrate_manual_rays()
+        local L = _G.sound_vision_log
+        local b = cam_basis()
+        if not b then return false end
+        local f, rx, rz, ux, uy, uz = b.f, b.rx, b.rz, b.ux, b.uy, b.uz
+        local p_c = ui2w_call(UI_CX, UI_CY)
+        local p_r = ui2w_call(UI_CX + 50, UI_CY)
+        local p_d = ui2w_call(UI_CX, UI_CY + 50)
+        if not (p_c and p_r and p_d) then return false end
+        local dcx, dcy, dcz = norm_dir(p_c.x, p_c.y, p_c.z)
+        local drx, dry, drz = norm_dir(p_r.x, p_r.y, p_r.z)
+        local ddx, ddy, ddz = norm_dir(p_d.x, p_d.y, p_d.z)
+        if not (dcx and drx and ddx) then return false end
+        local zr = drx * f.x + dry * f.y + drz * f.z
+        local zd = ddx * f.x + ddy * f.y + ddz * f.z
+        if zr <= 0.05 or zd <= 0.05 then return false end
+        -- известные NDC-координаты пробных ui-точек: +50px -> +50/512 по x,
+        -- +50px вниз -> -50/384 по y (y растёт вниз, ndc.y - вверх)
+        local kx0 = ((drx * rx + drz * rz) / zr) / (50 / UI_CX)
+        local ky0 = ((ddx * ux + ddy * uy + ddz * uz) / zd) / (-50 / UI_CY)
+        local flip_r = kx0 < 0
+        local flip_u = ky0 < 0
+        local kx, ky = math.abs(kx0), math.abs(ky0)
+        if kx < 0.3 or kx > 6 or ky < 0.3 or ky > 6 then return false end
+        manual = { kx = kx, ky = ky, flip_r = flip_r, flip_u = flip_u }
+        manual_src = "ui2world"
+        pin_y_flip = flip_u and -1 or 1
+        cal = { cx = UI_CX, cy = UI_CY, s = flip_r and -1 or 1 }
+        if L then
+                L.force("PROJ", "manual cal ok via ui2world: kx=%.2f ky=%.2f flip_r=%s flip_u=%s",
+                        kx, ky, tostring(flip_r), tostring(flip_u))
+        end
+        return true
+end
+
+-- Калибровка ручной проекции из fov (вертикальный, град) и аспекта.
+local function calibrate_manual_fov()
+        local L = _G.sound_vision_log
+        local d = device()
+        local ok_f, fov = pcall(function() return d.fov end)
+        if not (ok_f and type(fov) == "number" and fov > 10 and fov < 170) then
+                fov = nil
+        end
+        local aspect = nil
+        for _, cand in ipairs({ "aspect_ratio", "aspect" }) do
+                local ok_a, a = pcall(function() return d[cand] end)
+                if ok_a and type(a) == "number" and a > 0.2 and a < 6 then
+                        aspect = a
+                        break
+                end
+        end
+        local ok_w, w = pcall(function() return d.width end)
+        local ok_h, h = pcall(function() return d.height end)
+        if not aspect and ok_w and ok_h and type(w) == "number" and type(h) == "number"
+                and w > 0 and h > 0 then
+                aspect = w / h
+        end
+        if fov and aspect then
+                local tan_v = math.tan(math.rad(fov) / 2)
+                local kx, ky = tan_v * aspect, tan_v
+                if kx >= 0.3 and kx <= 6 and ky >= 0.3 and ky <= 6 then
+                        manual = { kx = kx, ky = ky, flip_r = false, flip_u = false }
+                        manual_src = "fov"
+                        pin_y_flip = 1
+                        cal = { cx = UI_CX, cy = UI_CY, s = 1 }
+                        if L then
+                                L.force("PROJ", "manual cal ok via fov: fov=%.0f aspect=%.2f kx=%.2f ky=%.2f",
+                                        fov, aspect, kx, ky)
+                        end
+                        return true
+                end
+        end
+        if L then
+                L.force("PROJ", "manual cal fov fail: fov=%s dev=%sx%s",
+                        fov and tostring(fov) or "?",
+                        ok_w and tostring(w) or "?", ok_h and tostring(h) or "?")
+        end
+        return false
+end
 
 local function calibrate()
         local d = device()
         local f = d.cam_dir
         local hl = math.sqrt(f.x * f.x + f.z * f.z)
         if hl < 1e-3 then return end           -- взгляд строго вверх/вниз
-        local cp = d.cam_pos
-        local D = 10                            -- проба в 10 м перед камерой
-        local td = 0.15                         -- смещение пробы ~8.6 градусов
-        local c = w2ui(cal_v:set(cp.x + f.x * D, cp.y + f.y * D, cp.z + f.z * D))
-        if not (c and c.x > OFFSCREEN and c.y > OFFSCREEN) then
+
+        -- путь 1/2: движковый world2ui. Если проба при создании HUD не
+        -- заперла ни один экспорт (камера в первом кадре бывает не готова),
+        -- пробуем запереть при каждой калибровке - тот же ритм повторных
+        -- проб, что и в прежней версии. game.* первым: на ПК он штатный,
+        -- на порте его nil не мешает проверить level.*.
+        if w2u_fn == nil then
+                local cp = d.cam_pos
+                local D = 10
+                local probe_pt = cal_v:set(cp.x + f.x * D, cp.y + f.y * D, cp.z + f.z * D)
+                for _, cand in ipairs({ { "game", game }, { "level", level } }) do
+                        local ns_name, ns = cand[1], cand[2]
+                        local fn = ns and ns.world2ui
+                        if type(fn) == "function" then
+                                local ok, res = pcall(fn, probe_pt, false, false)
+                                local x, y = vxy(res)
+                                if x and x > OFFSCREEN and y > OFFSCREEN then
+                                        w2u_fn = fn
+                                        w2u_name = ns_name .. ".world2ui"
+                                        w2u_arity = 3
+                                        local L = _G.sound_vision_log
+                                        if L then
+                                                L.force("PROJ", "engine fn locked late: %s", w2u_name)
+                                        end
+                                        break
+                                end
+                        end
+                end
+        end
+        if not w2u_dead and w2u_fn ~= nil then
+                local cp = d.cam_pos
+                local D = 10                            -- проба в 10 м перед камерой
+                local td = 0.15                         -- смещение пробы ~8.6 градусов
+                local c = w2ui(cal_v:set(cp.x + f.x * D, cp.y + f.y * D, cp.z + f.z * D))
+                if not (c and c.x > OFFSCREEN and c.y > OFFSCREEN) then
+                        local L = _G.sound_vision_log
+                        if L and cal_fail_logged < 3 then
+                                cal_fail_logged = cal_fail_logged + 1
+                                L.force("PROJ", "engine cal fail: center probe=%s (%s)",
+                                        c and string.format("(%.1f,%.1f)", c.x, c.y) or "nil",
+                                        w2u_name)
+                        end
+                elseif c.x < 100 or c.y < 100 then
+                        local L = _G.sound_vision_log
+                        if L and cal_fail_logged < 3 then
+                                cal_fail_logged = cal_fail_logged + 1
+                                -- координаты НЕ от левого-верхнего угла (например,
+                                -- от центра экрана) - на такой системе не строим
+                                L.force("PROJ", "engine cal fail: probe near origin (%.1f,%.1f) - unexpected ui space",
+                                        c.x, c.y)
+                        end
+                else
+                        local rx, rz = f.z / hl, -f.x / hl      -- горизонтальный базис "право"
+                        local p = w2ui(cal_v:set(cp.x + f.x * D + rx * D * td,
+                                cp.y + f.y * D, cp.z + f.z * D + rz * D * td))
+                        if p and p.x > OFFSCREEN and p.y > OFFSCREEN then
+                                local s = (p.x - c.x) >= 0 and 1 or -1
+                                cal = { cx = c.x, cy = c.y, s = s }
+                                pin_y_flip = 1
+                                manual = nil
+                                local L = _G.sound_vision_log
+                                if L then
+                                        local ok_w, w = pcall(function() return d.width end)
+                                        local ok_h, h = pcall(function() return d.height end)
+                                        L.force("PROJ", "engine cal ok (%s): cx=%.1f cy=%.1f s=%d dev=%sx%s arity=%d",
+                                                w2u_name, c.x, c.y, s,
+                                                ok_w and tostring(w) or "?", ok_h and tostring(h) or "?",
+                                                w2u_arity or -1)
+                                end
+                                return
+                        end
+                end
+        end
+
+        -- путь 4: ручная проекция (лучи ui2world, затем fov)
+        if cal == nil then
+                if ui2w_fn and (not manual or manual_src ~= "ui2world") then
+                        calibrate_manual_rays()
+                end
+        end
+        if cal == nil and not manual then
+                calibrate_manual_fov()
+        end
+        if cal == nil and manual == nil then
                 local L = _G.sound_vision_log
                 if L and cal_fail_logged < 3 then
                         cal_fail_logged = cal_fail_logged + 1
-                        L.force("PROJ", "cal fail: center probe=%s",
-                                c and string.format("(%.1f,%.1f)", c.x, c.y) or "nil")
+                        L.force("PROJ", "cal fail: все пути проекции недоступны (engine=%s, ui2world=%s)",
+                                w2u_name, ui2w_fn ~= nil and "yes" or "no")
                 end
-                return
         end
-        if c.x < 100 or c.y < 100 then
-                local L = _G.sound_vision_log
-                if L and cal_fail_logged < 3 then
-                        cal_fail_logged = cal_fail_logged + 1
-                        -- c.x < 100 означает, что движок вернул координаты НЕ от
-                        -- левого-верхнего угла (например, от центра экрана) -
-                        -- на такой системе отсчёта калибровка не строится
-                        L.force("PROJ", "cal fail: probe near origin (%.1f,%.1f) - unexpected ui space",
-                                c.x, c.y)
-                end
-                return
-        end
-        local rx, rz = f.z / hl, -f.x / hl      -- горизонтальный базис "право"
-        local p = w2ui(cal_v:set(cp.x + f.x * D + rx * D * td,
-                cp.y + f.y * D, cp.z + f.z * D + rz * D * td))
-        if not (p and p.x > OFFSCREEN and p.y > OFFSCREEN) then return end
-        local s = (p.x - c.x) >= 0 and 1 or -1
-        cal = { cx = c.x, cy = c.y, s = s }
+end
+
+local function probe_world2ui()
         local L = _G.sound_vision_log
+        -- Пробная точка: 10 м прямо по взгляду (честный тест "в кадре");
+        -- если камера недоступна - мировое начало координат, как раньше.
+        local px, py, pz = 0, 0, 0
+        pcall(function()
+                local d = device()
+                local f, cp = d.cam_dir, d.cam_pos
+                px, py, pz = cp.x + f.x * 10, cp.y + f.y * 10, cp.z + f.z * 10
+        end)
+        local probe_pt = cal_v:set(px, py, pz)
         if L then
-                local ok_w, w = pcall(function() return d.width end)
-                local ok_h, h = pcall(function() return d.height end)
-                L.force("PROJ", "cal ok: cx=%.1f cy=%.1f s=%d dev=%sx%s arity=%d",
-                        c.x, c.y, s,
-                        ok_w and tostring(w) or "?", ok_h and tostring(h) or "?",
-                        w2u_arity or -1)
+                L.force("PROJ", "probe point (%.1f, %.1f, %.1f)", px, py, pz)
+        end
+        -- 1) world2ui: game.* первым - на ПК это штатный путь, и запершись
+        --    здесь, дальше код не идёт (поведение ПК не меняется). На порте
+        --    его nil не помешает проверить level.*. Запирается первый
+        --    экспорт, давший ЧИСЛОВУЮ точку в кадре; арность перебираем
+        --    3/2/1 - luabind с параметрами по умолчанию падает от лишних
+        --    аргументов, C-функции молча их игнорируют.
+        for _, cand in ipairs({ { "game", game }, { "level", level } }) do
+                local ns_name, ns = cand[1], cand[2]
+                local fn = ns and ns.world2ui
+                if L then
+                        L.force("PROJ", "dump: %s.world2ui exists=%s",
+                                ns_name, tostring(type(fn) == "function"))
+                end
+                if type(fn) == "function" and w2u_fn == nil then
+                        for _, n in ipairs({ 3, 2, 1 }) do
+                                local ok, res
+                                if n == 3 then
+                                        ok, res = pcall(fn, probe_pt, false, false)
+                                elseif n == 2 then
+                                        ok, res = pcall(fn, probe_pt, false)
+                                else
+                                        ok, res = pcall(fn, probe_pt)
+                                end
+                                local x, y = vxy(res)
+                                if L then
+                                        if ok then
+                                                L.force("PROJ", "dump: %s.world2ui(%darg) type=%s x=%s y=%s",
+                                                        ns_name, n, type(res), tostring(x), tostring(y))
+                                        else
+                                                L.force("PROJ", "dump: %s.world2ui(%darg) ERROR: %s",
+                                                        ns_name, n, tostring(res))
+                                        end
+                                end
+                                if x and x > OFFSCREEN and y > OFFSCREEN then
+                                        w2u_fn = fn
+                                        w2u_name = ns_name .. ".world2ui"
+                                        w2u_arity = n
+                                        break
+                                end
+                        end
+                end
+        end
+        -- 2) world2ui_with_depth: та же математика, Fvector3 {x, y, depth}
+        if w2u_fn == nil then
+                for _, cand in ipairs({ { "game", game }, { "level", level } }) do
+                        local ns_name, ns = cand[1], cand[2]
+                        local fn = ns and ns.world2ui_with_depth
+                        if type(fn) == "function" then
+                                local ok, res = pcall(fn, probe_pt, false, false)
+                                local x, y = vxy(res)
+                                if L then
+                                        if ok then
+                                                L.force("PROJ", "dump: %s.world2ui_with_depth type=%s x=%s y=%s",
+                                                        ns_name, type(res), tostring(x), tostring(y))
+                                        else
+                                                L.force("PROJ", "dump: %s.world2ui_with_depth ERROR: %s",
+                                                        ns_name, tostring(res))
+                                        end
+                                end
+                                if x and x > OFFSCREEN and y > OFFSCREEN then
+                                        w2u_fn = fn
+                                        w2u_name = ns_name .. ".world2ui_with_depth"
+                                        w2u_arity = 3
+                                        break
+                                end
+                        end
+                end
+        end
+        -- 3) ui2world (обратное отображение - для ручной калибровки).
+        --    Здесь level.* первым: по исходнику монолита он документирован
+        --    именно там; на ПК этот путь всё равно не активируется.
+        if ui2w_fn == nil then
+                local v2_ok, v2 = pcall(function() return vector2() end)
+                if v2_ok and type(v2) ~= "nil" then tmp_v2u = v2 end
+                for _, cand in ipairs({ { "level", level }, { "game", game } }) do
+                        local ns_name, ns = cand[1], cand[2]
+                        local fn = ns and ns.ui2world
+                        if type(fn) == "function" then
+                                for _, form in ipairs({ "vector2", "table", "vec3" }) do
+                                        ui2w_fn = fn
+                                        ui2w_form = form
+                                        local res = ui2w_call(UI_CX, UI_CY)
+                                        local okp = false
+                                        if res ~= nil then
+                                                local okv, vx, vy, vz =
+                                                        pcall(function() return res.x, res.y, res.z end)
+                                                okp = okv and type(vx) == "number"
+                                                        and type(vy) == "number"
+                                                        and type(vz) == "number"
+                                        end
+                                        if L then
+                                                L.force("PROJ", "dump: %s.ui2world(%s) -> %s",
+                                                        ns_name, form,
+                                                        okp and "point ok"
+                                                                or (res ~= nil and tostring(res) or "nil/error"))
+                                        end
+                                        if okp then break end
+                                        ui2w_fn = nil
+                                        ui2w_form = nil
+                                end
+                        end
+                        if ui2w_fn ~= nil then break end
+                end
+        end
+        if L then
+                L.force("PROJ", "probe done: engine=%s arity=%s ui2world=%s/%s",
+                        w2u_name, tostring(w2u_arity or -1),
+                        ui2w_fn ~= nil and "yes" or "no", tostring(ui2w_form))
         end
 end
 
@@ -160,7 +534,15 @@ local function to_screen_raw(x, y, z, ev)
         local now = time_global()
         if not cal or now >= cal_next_try then
                 cal_next_try = now + 2000
-                pcall(calibrate)
+                local okc, errc = pcall(calibrate)
+                if not okc then
+                        -- ошибка калибровки не должна молча глотаться: на
+                        -- устройстве это единственный способ её увидеть
+                        local L = _G.sound_vision_log
+                        if L then
+                                L.force("PROJ", "calibrate ERROR: %s", tostring(errc))
+                        end
+                end
         end
         local d = device()
         local f = d.cam_dir
@@ -169,7 +551,7 @@ local function to_screen_raw(x, y, z, ev)
         -- вперёд-компонента: > 0 = источник в передней полусфере камеры
         local zf = dx * f.x + dy * f.y + dz * f.z
         if zf > 0 then
-                local v = w2ui(tmp_v3:set(x, y, z))
+                local v = project(tmp_v3:set(x, y, z))
                 if v and v.x > OFFSCREEN and v.y > OFFSCREEN then
                         if not cal then
                                 -- калибровки ещё нет: рисуем как раньше
@@ -192,7 +574,7 @@ local function to_screen_raw(x, y, z, ev)
                 last_rx, last_rz = rx, rz
         end
         local X = dx * rx + dz * rz                                        -- "право"
-        local Y = dx * (f.y * rz) + dy * (f.z * rx - f.x * rz) + dz * (-f.y * rx) -- "верх"
+        local Y = (dx * (f.y * rz) + dy * (f.z * rx - f.x * rz) + dz * (-f.y * rx)) * pin_y_flip -- "верх"
         local s = cal and cal.s or 1
         if ev and math.abs(X) > 0.4 then
                 ev.side = (s * X > 0) and 1 or -1
@@ -224,9 +606,9 @@ local function to_screen(x, y, z, ev)
         local a, b, c = to_screen_raw(x, y, z, ev)
         local L = _G.sound_vision_log
         if L and L.rate("proj", 4000) then
-                L.force("PROJ", "to_screen -> %s edge=%s cal=%s",
+                L.force("PROJ", "to_screen -> %s edge=%s cal=%s(%s)",
                         a and string.format("(%.0f,%.0f)", a, b) or "nil",
-                        tostring(c), cal and "ok" or "nil")
+                        tostring(c), cal and "ok" or "nil", manual_src)
         end
         return a, b, c
 end
@@ -239,6 +621,14 @@ end
 local function reset()
         cal = nil                 -- UI-пространство сменилось: перекалибровка
         cal_next_try = 0
+        w2u_dead = false          -- экспорту даётся ещё шанс на новом разрешении
+        w2u_nil_streak = 0
+        if manual_src == "fov" then
+                manual = nil      -- kx зависит от аспекта: пересчитать
+                manual_src = "-"
+                pin_y_flip = 1
+        end
+        -- ui2world-лучи от разрешения не зависят: manual/ui2w_fn остаются
 end
 
 -- ============================================================================
