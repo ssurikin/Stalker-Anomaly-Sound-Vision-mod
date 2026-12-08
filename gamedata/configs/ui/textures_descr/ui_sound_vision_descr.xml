@@ -1,0 +1,15 @@
+<w>
+    <!-- Sound Vision: кольца индикации звука.
+         Формат как у родных textures_descr порта и работающего на мобиле
+         Tactical Compass: имя файла (без расширения, относительно
+         textures/) + атлас-прямоугольник на весь файл. Прямые ссылки
+         ui\sv_ring.dds из XML заменены на идентификаторы из этого файла -
+         на мобильной сборке разрешение имён текстур UI идёт через
+         textures_descr. -->
+    <file name="ui\sv_ring">
+        <texture id="sv_ring" x="0" y="0" width="128" height="128" />
+    </file>
+    <file name="ui\sv_ring_soft">
+        <texture id="sv_ring_soft" x="0" y="0" width="128" height="128" />
+    </file>
+</w>
