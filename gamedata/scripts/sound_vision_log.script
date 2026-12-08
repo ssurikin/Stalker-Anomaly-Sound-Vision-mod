@@ -50,6 +50,62 @@
 
 local last_t = {}   -- ключ частотного фильтра -> time_global последней записи
 
+-- ---------------------------------------------------------------------------
+-- Файловый приёмник. В мобильном форке порта (ru.stalker.anomaly) printf
+-- скриптов в файловый лог движка НЕ попадает: в логе устройства есть
+-- движковые строки ("* Loading script: ..."), но ни одной строки мода -
+-- при том что мод заведомо работает (стеки в логе проходят через наши
+-- функции). Файловый журнал нужен именно там: appdata порта лежит в
+-- публичной памяти телефона (Download/...), доступной без root. Путь
+-- подбирается пробой записи; на ПК срабатывает последний кандидат
+-- (текущая папка процесса - корень игры).
+-- ---------------------------------------------------------------------------
+
+local sink_path = nil   -- путь файла журнала; nil = ещё не подобран
+
+local function init_sink()
+        local io = _G.io
+        if not (io and io.open) then return end
+        local cands = {
+                -- мобильный порт Anomaly: appdata рядом с папкой игры
+                "/storage/emulated/0/Download/S.T.A.L.K.E.R. Anomaly/openxray/appdata/sv_debug.log",
+                -- мобильный порт трилогии (та же схема путей)
+                "/storage/emulated/0/Download/Stalker/openxray/appdata/sv_debug.log",
+                -- ПК: текущая папка процесса (корень игры)
+                "sv_debug.log",
+        }
+        for i = 1, #cands do
+                local ok, fh = pcall(io.open, cands[i], "a")
+                if ok and fh then
+                        pcall(fh.close, fh)
+                        sink_path = cands[i]
+                        -- маркер начала сессии (файл общий для всех запусков)
+                        local ok2, fh2 = pcall(io.open, sink_path, "a")
+                        if ok2 and fh2 then
+                                pcall(fh2.write, fh2, string.format(
+                                        "---- sound_vision session, file sink: %s (t=%d)\n",
+                                        sink_path, time_global()))
+                                pcall(fh2.close, fh2)
+                        end
+                        return
+                end
+        end
+end
+
+local function file_write(msg)
+        if sink_path == nil then
+                init_sink()
+                if sink_path == nil then return end
+        end
+        local io = _G.io
+        if not (io and io.open) then return end
+        local ok, fh = pcall(io.open, sink_path, "a")
+        if ok and fh then
+                pcall(fh.write, fh, string.format("%8d  %s\n", time_global(), msg))
+                pcall(fh.close, fh)
+        end
+end
+
 local function on()
         local cmod = _G.sound_vision_config
         local mc = cmod and cmod.mc
@@ -69,6 +125,7 @@ local function write(tag, fmt, ...)
                 if not ok then return end
         end
         pcall(pf, "%s", msg)
+        pcall(file_write, msg)
 end
 
 local function dbg(tag, fmt, ...)

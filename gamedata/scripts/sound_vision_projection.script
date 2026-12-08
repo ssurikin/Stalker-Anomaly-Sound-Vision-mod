@@ -35,7 +35,6 @@
 -- ============================================================================
 
 local tmp_v3 = vector()
-local use_w2u3 = true
 local OFFSCREEN = -9000
 local PIN_MARGIN = 40          -- отступ прижатого кольца от края экрана, UI-пикселей
 
@@ -44,22 +43,71 @@ local cal_next_try = 0
 local cal_v = vector()
 local last_rx, last_rz = 1, 0  -- базис "право" для взгляда строго вверх/вниз
 
+local w2u_arity = nil         -- рабочая арность game.world2ui: 3 / 2 / 1
+local w2u_dead = false        -- ни одна арность не вызвалась (экспорт не работает)
+
+-- Безопасное чтение .x/.y результата: движок возвращает вектор-объект
+-- (userdata со свойствами) или таблицу - проверяем одинаково для обоих.
+local function vxy(res)
+        if res == nil then return nil end
+        local ok, x, y = pcall(function() return res.x, res.y end)
+        if ok and type(x) == "number" and type(y) == "number" then
+                return x, y
+        end
+        return nil
+end
+
+-- Вызов game.world2ui с перебором арности (3/2/1 аргумент). Мобильный форк
+-- экспортирует world2ui (символ есть в libxrcop.so), но сигнатура может
+-- отличаться от ПК; несовпадение ловится pcall и не должно убивать
+-- проекцию молча. Первая арность, вернувшая число, запоминается.
+local function w2ui_raw(v)
+        local tries = w2u_arity and { w2u_arity } or { 3, 2, 1 }
+        for i = 1, #tries do
+                local n = tries[i]
+                local ok, res
+                if n == 3 then
+                        ok, res = pcall(game.world2ui, v, false, false)
+                elseif n == 2 then
+                        ok, res = pcall(game.world2ui, v, false)
+                else
+                        ok, res = pcall(game.world2ui, v)
+                end
+                if ok then
+                        -- вызов прошёл: арность верна, даже если точки нет
+                        -- (за камерой) - это не ошибка сигнатуры
+                        w2u_arity = w2u_arity or n
+                        return res
+                end
+        end
+        w2u_dead = true
+        return nil
+end
+
 local function probe_world2ui()
-        local ok = pcall(game.world2ui, tmp_v3:set(0, 0, 0), false, false)
-        use_w2u3 = ok
+        local L = _G.sound_vision_log
+        local res = w2ui_raw(tmp_v3:set(0, 0, 0))
+        if L then
+                if res then
+                        L.force("PROJ", "world2ui available, arity=%d", w2u_arity or -1)
+                else
+                        L.force("PROJ", "world2ui %s",
+                                w2u_dead and "NOT callable on this build (all arities failed)"
+                                        or "callable, probe returned no point")
+                end
+        end
 end
 
 -- Строгая проекция: для точек вне кадра/за камерой возвращает мусор или nil,
 -- вызывающий обязан проверять результат и не доверять ему за камерой.
 local function w2ui(v)
-        if use_w2u3 then
-                local ok, res = pcall(game.world2ui, v, false, false)
-                if ok then return res end
-        end
-        local ok2, res2 = pcall(game.world2ui, v, false)
-        if ok2 then return res2 end
+        local res = w2ui_raw(v)
+        local x, y = vxy(res)
+        if x then return res end
         return nil
 end
+
+local cal_fail_logged = 0
 
 local function calibrate()
         local d = device()
@@ -70,17 +118,45 @@ local function calibrate()
         local D = 10                            -- проба в 10 м перед камерой
         local td = 0.15                         -- смещение пробы ~8.6 градусов
         local c = w2ui(cal_v:set(cp.x + f.x * D, cp.y + f.y * D, cp.z + f.z * D))
-        if not (c and c.x > OFFSCREEN and c.y > OFFSCREEN) then return end
-        if c.x < 100 or c.y < 100 then return end
+        if not (c and c.x > OFFSCREEN and c.y > OFFSCREEN) then
+                local L = _G.sound_vision_log
+                if L and cal_fail_logged < 3 then
+                        cal_fail_logged = cal_fail_logged + 1
+                        L.force("PROJ", "cal fail: center probe=%s",
+                                c and string.format("(%.1f,%.1f)", c.x, c.y) or "nil")
+                end
+                return
+        end
+        if c.x < 100 or c.y < 100 then
+                local L = _G.sound_vision_log
+                if L and cal_fail_logged < 3 then
+                        cal_fail_logged = cal_fail_logged + 1
+                        -- c.x < 100 означает, что движок вернул координаты НЕ от
+                        -- левого-верхнего угла (например, от центра экрана) -
+                        -- на такой системе отсчёта калибровка не строится
+                        L.force("PROJ", "cal fail: probe near origin (%.1f,%.1f) - unexpected ui space",
+                                c.x, c.y)
+                end
+                return
+        end
         local rx, rz = f.z / hl, -f.x / hl      -- горизонтальный базис "право"
         local p = w2ui(cal_v:set(cp.x + f.x * D + rx * D * td,
                 cp.y + f.y * D, cp.z + f.z * D + rz * D * td))
         if not (p and p.x > OFFSCREEN and p.y > OFFSCREEN) then return end
         local s = (p.x - c.x) >= 0 and 1 or -1
         cal = { cx = c.x, cy = c.y, s = s }
+        local L = _G.sound_vision_log
+        if L then
+                local ok_w, w = pcall(function() return d.width end)
+                local ok_h, h = pcall(function() return d.height end)
+                L.force("PROJ", "cal ok: cx=%.1f cy=%.1f s=%d dev=%sx%s arity=%d",
+                        c.x, c.y, s,
+                        ok_w and tostring(w) or "?", ok_h and tostring(h) or "?",
+                        w2u_arity or -1)
+        end
 end
 
-local function to_screen(x, y, z, ev)
+local function to_screen_raw(x, y, z, ev)
         local now = time_global()
         if not cal or now >= cal_next_try then
                 cal_next_try = now + 2000
@@ -137,6 +213,22 @@ local function to_screen(x, y, z, ev)
         local ex = cal.cx + s * X * t
         local ey = cal.cy - Y * t
         return ex, ey, true
+end
+
+-- Обёртка с диагностикой: результат проекции (включая nil) раз в 4 сек
+-- попадает в журнал force-строкой. В мобильном форке printf скриптов не
+-- виден в файловом логе движка, поэтому журнал ведётся в файл
+-- (файловый приёмник в sound_vision_log) - это единственный канал
+-- обратной связи с устройства.
+local function to_screen(x, y, z, ev)
+        local a, b, c = to_screen_raw(x, y, z, ev)
+        local L = _G.sound_vision_log
+        if L and L.rate("proj", 4000) then
+                L.force("PROJ", "to_screen -> %s edge=%s cal=%s",
+                        a and string.format("(%.0f,%.0f)", a, b) or "nil",
+                        tostring(c), cal and "ok" or "nil")
+        end
+        return a, b, c
 end
 
 local function screen_bounds()

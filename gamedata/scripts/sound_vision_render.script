@@ -171,13 +171,23 @@ function SoundVisionHUD:__init()
         -- скрытые CUIStatic ничего не стоят.
         self.pool = {}
         self.pool_s = {}
+        local n_ok, ns_ok = 0, 0
         for i = 1, pool_size do
+                -- InitStatic на некоторых сборках молча возвращает nil при
+                -- отсутствии узла - не кладём дыры в пулы (каждый элемент
+                -- consecutively с 1), иначе циклы отрисовки падают на nil
                 local el = xml:InitStatic("ring_" .. i, self)
-                el:Show(false)
-                self.pool[i] = el
+                if el then
+                        n_ok = n_ok + 1
+                        el:Show(false)
+                        self.pool[n_ok] = el
+                end
                 local els = xml:InitStatic("ring_s_" .. i, self)
-                els:Show(false)
-                self.pool_s[i] = els
+                if els then
+                        ns_ok = ns_ok + 1
+                        els:Show(false)
+                        self.pool_s[ns_ok] = els
+                end
         end
         -- страховка: доступность SetWndSize на данном экзешнике
         local ok = pcall(function()
@@ -185,6 +195,14 @@ function SoundVisionHUD:__init()
         end)
         self.can_resize = ok
         proj.probe()
+        -- Журнал создания окна. printf на мобильном форке не виден в файловом
+        -- логе движка, поэтому все ключевые строки идут через sound_vision_log
+        -- (у него файловый приёмник, доступный на телефоне без root).
+        local L = _G.sound_vision_log
+        if L then
+                L.force("INIT", "HUD statics: %d/%d hard, %d/%d soft, can_resize=%s",
+                        n_ok, pool_size, ns_ok, pool_size, tostring(self.can_resize))
+        end
 end
 
 function SoundVisionHUD:hide_all()
@@ -271,6 +289,18 @@ function SoundVisionHUD:update_rings()
                         -- не пульсирует "виден/за стеной" из-за нехватки лучей;
                         -- свежее состояние доедет следующим бюджетным кадром.
                         local sx, sy, edge = proj.to_screen(e.x, e.y, e.z, e)
+                        -- Диагностика в файловый журнал (printf форка невидим
+                        -- в его логе): итог проекции по событиям - раз в 4 сек.
+                        local L = _G.sound_vision_log
+                        if L and L.rate("ring", 4000) then
+                                L.force("RENDER", "%s kind=%s at=%s edge=%s occ=%s",
+                                        sx and "shown" or "NO-PROJECTION",
+                                        tostring(e.kind),
+                                        sx and string.format("(%.0f,%.0f)", sx, sy) or "nil",
+                                        tostring(edge),
+                                        occ_state == true and "wall"
+                                                or (occ_state == false and "seen" or "?"))
+                        end
                         if sx then
                                 -- Журнал: индикатор ПОЛУЧИЛОСЬ вывести (первая проекция).
                                 if dbg and not e.shown then
@@ -420,13 +450,16 @@ local function create()
         init()
         if not cfg then return end
         local ok, res = pcall(SoundVisionHUD)
+        local L = _G.sound_vision_log
         if ok and res then
                 hud = res
                 get_hud():AddDialogToRender(hud)
                 printf("[sound_vision] HUD init ok")
+                if L then L.force("INIT", "HUD init ok") end
         else
                 hud_init_failed = true
                 printf("[sound_vision] HUD init FAILED: %s", tostring(res))
+                if L then L.force("INIT", "HUD init FAILED: %s", tostring(res)) end
         end
 end
 
