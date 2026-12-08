@@ -295,15 +295,8 @@ end
 -- Актёр слушателем не отчитывается (CActor::feel_sound_new не диспатчит
 -- в Lua), поэтому мир видим "через уши ИИ"; свои звуки приходят, когда их
 -- слышит кто-то из NPC (who_id == id игрока).
-local hear_diag_done = false
 local function on_npc_hear(npc, who_id, s_type, dist, power, pos)
         local L = _G.sound_vision_log
-        -- [DBG-SVMOB] временная диагностика: доказательство живого канала слуха
-        if L and not hear_diag_done then
-                hear_diag_done = true
-                L.force("DBG-SVMOB", "first HEAR caught: s_type=%s who=%s dist=%s",
-                        tostring(s_type), tostring(who_id), tostring(dist))
-        end
         if not pos or pos.x == nil then
                 if L and L.on() then
                         L.dbg("HEAR", "DROP: no position (s_type=%s who=%s)",
@@ -938,18 +931,7 @@ end
 -- Привязка кадров игры и системных событий.
 -- ---------------------------------------------------------------------------
 
-local sv_diag_tick = 0
 local function on_actor_update(_, dt)
-        -- [DBG-SVMOB] временный пульс: доказательство, что кадры доезжают до мода
-        local L = _G.sound_vision_log
-        if L then
-                local t = time_global()
-                if t - sv_diag_tick >= 5000 then
-                        sv_diag_tick = t
-                        L.force("DBG-SVMOB", "tick: enabled=%s",
-                                tostring(sound_vision_config.mc and sound_vision_config.mc.enabled))
-                end
-        end
         -- HUD создаём при первом кадре; create() идемпотентен
         sound_vision_render.create()
         if not sound_vision_config.mc.enabled then
@@ -1020,31 +1002,20 @@ end
 -- ---------------------------------------------------------------------------
 local function safe_register(name, fn)
         local ok, err = pcall(RegisterScriptCallback, name, fn)
-        -- [DBG-SVMOB] временная диагностика мобильной сборки: доступность
-        -- каждого колбэка - всегда в лог, без гейта debug_logs (MCM на
-        -- мобильном может отсутствовать). Убирается вместе с диаг-коммитом.
+        -- Журнал (MCM: Отладка): на этой сборке колбэка нет - INIT прямо
+        -- скажет об этом, и пропадание канала больше не "молчаливое".
         local L = _G.sound_vision_log
-        if L then
+        if L and L.on() then
                 if ok then
-                        L.force("DBG-SVMOB", "callback '%s' registered", name)
+                        L.dbg("INIT", "callback '%s' registered", name)
                 else
-                        L.force("DBG-SVMOB", "callback '%s' NOT AVAILABLE: %s",
+                        L.dbg("INIT", "ERROR: callback '%s' NOT available on this build: %s",
                                 name, tostring(err))
                 end
         end
 end
 
 function on_game_start()
-        do
-                -- [DBG-SVMOB] временная диагностика: эхо конфига на старте
-                local L = _G.sound_vision_log
-                local mc = sound_vision_config.mc
-                if L then
-                        L.force("DBG-SVMOB", "on_game_start: enabled=%s debug=%s rings=%s lifetime=%s",
-                                tostring(mc and mc.enabled), tostring(mc and mc.debug_logs),
-                                tostring(mc and mc.rings), tostring(mc and mc.lifetime))
-                end
-        end
         sound_vision_config.refresh_config()
         safe_register("actor_on_update", on_actor_update)
         safe_register("actor_on_first_update", sound_vision_config.refresh_config)

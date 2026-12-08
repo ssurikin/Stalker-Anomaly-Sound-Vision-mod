@@ -149,31 +149,12 @@ end
 -- действует legacy-гейт по дистанции, как в v1.x).
 -- Каждое решение пишется в журнал (GATE - отказ с причиной, QUEUE - приём),
 -- частотный фильтр не даёт затопить лог повторами одного источника.
-local push_diag_done = false
-local push_drop_diag_done = false
 local function push_event(x, y, z, kind, who, force, loud, fact)
         init()
-        if not cfg or not can_show then
-                -- [DBG-SVMOB] временная диагностика: очередь не инициализировалась
-                local Ld = _G.sound_vision_log
-                if Ld and not push_drop_diag_done then
-                        push_drop_diag_done = true
-                        Ld.force("DBG-SVMOB", "push_event DROP: cfg=%s can_show=%s",
-                                tostring(cfg), tostring(can_show))
-                end
-                return
-        end
+        if not cfg or not can_show then return end
         local L = _G.sound_vision_log
-        -- [DBG-SVMOB] временная диагностика: адаптеры событий доезжают до очереди
-        if L and not push_diag_done then
-                push_diag_done = true
-                L.force("DBG-SVMOB", "first push_event attempt: kind=%s who=%s enabled=%s",
-                        tostring(kind), tostring(who), tostring(cfg.enabled))
-        end
         local dbg, rate = nil, nil
-        -- [DBG-SVMOB] временная диагностика: GATE/QUEUE строки без гейта MCM
-        -- (rate-фильтр прежний, журнал остаётся читаемым)
-        if L then dbg, rate = L.force, L.rate end
+        if L and L.on() then dbg, rate = L.dbg, L.rate end
         if not cfg.enabled then
                 if dbg and rate("disabled", 1000) then
                         dbg("GATE", "rejected (mod disabled): kind=%s who=%s",
