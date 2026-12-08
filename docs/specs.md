@@ -335,11 +335,14 @@ Details:
 - **the distance is live** — camera-to-source, recomputed every frame (the camera
   position idiom is shared with `sound_vision_occlusion`), so walking toward a source
   fades its old rings continuously;
-- **the same release channels as the vignette**: rings pinned to the screen edge
-  (`1 − b`) and sources **behind a wall** (`1 − occ_s`) are exempt — the direction of a
-  sound behind your back and the wall cue are exactly what a deaf player must not lose;
-  both releases ride the already-smoothed blend/occlusion channels, so there is no
-  flicker at the boundary either;
+- **the only exemption is a wall** (`1 − occ_s`): the wall cue is exactly what a deaf
+  player must not lose, and the release rides the already-smoothed occlusion channel, so
+  there is no flicker at the boundary. Rings pinned to the screen edge (a sound behind
+  your back) are **not** exempt — a source at arm's length behind the player dims to the
+  same 30 %, otherwise it "screams" from the screen edge (fixed right after v2.9.5, per
+  review: behind-you elements must dim too). The center vignette keeps its own
+  pinned-ring release (v2.8) — the two dimmers answer different questions: the vignette
+  dims what overlaps the crosshair, near transparency dims what is physically close;
 - explosions are not exempt: a blast at arm's length is visible in the world itself,
   and its ring fading to 30 % does not lose the "where did it boom" direction;
 - MCM options follow the project's existing formats: "Near transparency" is a 0–100 %

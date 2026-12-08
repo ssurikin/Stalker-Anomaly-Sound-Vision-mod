@@ -96,8 +96,9 @@ Everything is configured in the MCM, and every option has a description on hover
 - **Near transparency** - how transparent rings become for sources very close to you
   (default 30%) and the distance that effect reaches (1-20 m, default 10 m); a source
   at arm's length does not cover the view, and the fade is smooth - no sharp color
-  boundary. Rings pinned to the screen edge (a sound behind your back) and rings of
-  sources behind walls are never dimmed;
+  boundary. Rings of sources behind walls keep their full brightness (the wall cue must
+  stay visible); rings pinned to the screen edge (a sound behind your back) are dimmed
+  the same way;
 - **Walls and visibility** - how rings behave behind walls;
 - **Debug** - logs for troubleshooting.
 

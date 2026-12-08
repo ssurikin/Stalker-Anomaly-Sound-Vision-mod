@@ -73,7 +73,7 @@
 <!-- Near transparency (v2.9.5) -->
 <string id="ui_mcm_sound_vision_section_near"><text>Near transparency</text></string>
 <string id="ui_mcm_sound_vision_near_near_alpha"><text>Near transparency (%)</text></string>
-<string id="ui_mcm_sound_vision_near_near_alpha_desc"><text>How bright rings of very close sources remain: a source right next to you is drawn at this percent of its usual brightness. Default 30 - a ring at arm's length shows at 30% brightness and does not cover your view. Farther away the effect fades smoothly - there is no sharp color boundary. Rings pinned to the screen edge (a sound behind your back) and rings of sources behind walls are never dimmed.</text></string>
+<string id="ui_mcm_sound_vision_near_near_alpha_desc"><text>How bright rings of very close sources remain: a source right next to you is drawn at this percent of its usual brightness. Default 30 - a ring at arm's length shows at 30% brightness and does not cover your view. Farther away the effect fades smoothly - there is no sharp color boundary. Sources behind walls keep their full brightness - the wall cue must stay visible; rings pinned to the screen edge (a sound behind your back) are dimmed the same way.</text></string>
 <string id="ui_mcm_sound_vision_near_near_dist"><text>Near transparency strength (m)</text></string>
 <string id="ui_mcm_sound_vision_near_near_dist_desc"><text>Distance at which the near transparency applies in full (default 10 m): sources closer than this keep the "Near transparency" brightness. Beyond it the effect fades smoothly and disappears at twice this distance.</text></string>
 <!-- Walls and visibility (v2.8) -->
